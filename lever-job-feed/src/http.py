@@ -196,9 +196,6 @@ class RateLimitedClient:
     async def get_json(self, url: str, params: dict | None = None) -> Any:
         return self._decode(await self.request("GET", url, params=params), url)
 
-    async def post_json(self, url: str, payload: dict) -> Any:
-        return self._decode(await self.request("POST", url, json=payload), url)
-
     @staticmethod
     def _decode(resp: httpx.Response, url: str) -> Any:
         try:

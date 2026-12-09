@@ -301,6 +301,3 @@ class FakeLever:
     def client(self) -> RateLimitedClient:
         return RateLimitedClient(transport=httpx.MockTransport(self.handler), delay=0, backoff_base=0,
                                  max_retries=1)
-
-    def params_of(self, i=-1) -> dict:
-        return {k: self.requests[i].url.params.get_list(k) for k in dict.fromkeys(self.requests[i].url.params.keys())}
