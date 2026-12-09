@@ -4,18 +4,17 @@ Vulture scans each actor directory on its own, because each actor builds as its 
 Docker image: a caller with the same name in another actor cannot reach the code.
 Tests and conftest.py count as callers, but their own definitions are not reported,
 because pytest calls fixtures and hooks by name.
-Methods and properties of a class that inherits from a class defined outside the actor
-are not reported, because the base class may call them by name. Examples are the
-html.parser.HTMLParser callbacks such as handle_data and unknown_decl.
-Ruff already reports unused imports and local variables. Dataclass fields and
-module constants are not checked, because asdict() and schema tests read them.
+The HTMLParser callbacks (handle_* and unknown_decl) are never reported, because the
+parser calls them by name. Ruff already reports unused imports and local variables.
+Dataclass fields and module constants are not checked, because asdict() and schema
+tests read them.
 
 Usage, from the repository root: python scripts/check_unused_code.py [actor-dir ...]
-To keep code that is only called by name, add `# noqa: V105` (method),
-`# noqa: V103` (function), `# noqa: V102` (class) or `# noqa: V106` (property) to its def line.
+To keep code that only another library or a lookup calls by name, such as an
+http.server do_GET override, add `# noqa: V105` (method), `# noqa: V103`
+(function), `# noqa: V102` (class) or `# noqa: V106` (property) to its def line.
 """
 
-import ast
 import os
 import sys
 from pathlib import Path
@@ -24,9 +23,9 @@ from vulture import Vulture
 
 ROOT = Path(__file__).resolve().parent.parent
 REPORTED = {"class", "function", "method", "property"}
-MEMBERS = {"method", "property"}
-SKIPPED_DIRS = {".venv", "venv", "storage", "__pycache__"}
-EXCLUDE = [f"*/{name}/*" for name in sorted(SKIPPED_DIRS)]
+# html.parser.HTMLParser calls these by name on its subclasses and their mixins.
+IGNORE_NAMES = ["handle_*", "unknown_decl"]
+EXCLUDE = ["*/.venv/*", "*/venv/*", "*/storage/*", "*/__pycache__/*"]
 
 
 def is_test_code(path: Path, actor: Path) -> bool:
@@ -34,59 +33,14 @@ def is_test_code(path: Path, actor: Path) -> bool:
     return relative.parts[0] == "tests" or relative.name == "conftest.py"
 
 
-def base_name(node: ast.expr) -> str:
-    if isinstance(node, ast.Subscript):
-        node = node.value
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    if isinstance(node, ast.Name):
-        return node.id
-    return ""
-
-
-def class_spans(actor: Path) -> tuple[dict[Path, list[tuple[int, int, str]]], set[str]]:
-    """Map each file to its class line spans, and name the classes with a base from outside the actor."""
-    spans: dict[Path, list[tuple[int, int, str]]] = {}
-    bases: dict[str, set[str]] = {}
-    for path in actor.rglob("*.py"):
-        if SKIPPED_DIRS.intersection(path.relative_to(actor).parts):
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
-            continue  # vulture reports the parse error
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                spans.setdefault(path.resolve(), []).append((node.lineno, node.end_lineno or node.lineno, node.name))
-                bases.setdefault(node.name, set()).update(base_name(b) for b in node.bases)
-    external: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for name, parents in bases.items():
-            if name not in external and any(p not in bases or p in external for p in parents if p != "object"):
-                external.add(name)
-                changed = True
-    return spans, external
-
-
-def owning_class(spans: list[tuple[int, int, str]], line: int) -> str:
-    inside = [span for span in spans if span[0] < line <= span[1]]
-    return max(inside)[2] if inside else ""  # the innermost class starts last
-
-
 def check(actor: Path) -> tuple[list[str], bool]:
-    vulture = Vulture()
+    vulture = Vulture(ignore_names=IGNORE_NAMES)
     vulture.scavenge([str(actor)], exclude=EXCLUDE)
-    spans, external = class_spans(actor)
-    unused = []
-    for item in vulture.get_unused_code():
-        path = Path(item.filename).resolve()
-        if item.typ not in REPORTED or is_test_code(path, actor):
-            continue
-        if item.typ in MEMBERS and owning_class(spans.get(path, []), item.first_lineno) in external:
-            continue
-        unused.append(f"{os.path.relpath(item.filename)}:{item.first_lineno}: {item.message}")
+    unused = [
+        f"{os.path.relpath(item.filename)}:{item.first_lineno}: {item.message}"
+        for item in vulture.get_unused_code()
+        if item.typ in REPORTED and not is_test_code(Path(item.filename).resolve(), actor)
+    ]
     return unused, vulture.exit_code == 1  # 1 means a file could not be parsed
 
 
